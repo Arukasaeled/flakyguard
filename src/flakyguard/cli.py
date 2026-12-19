@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import TestResult, analyze, parse_report
+from .core import AllureParseError, TestResult, analyze, parse_report
 from .html_report import render_report
 
 
@@ -79,7 +79,7 @@ def render_ctrf(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
-        description="Find flaky tests by comparing JUnit/TestNG XML reports from repeated runs.",
+        description="Find flaky tests by comparing JUnit/TestNG XML or Allure JSON from repeated runs.",
     )
     try:
         package_version = version("flakyguard")
@@ -87,7 +87,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import __version__ as package_version
 
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
-    parser.add_argument("reports", nargs="+", help="JUnit or TestNG XML reports, one per run (use - once for stdin)")
+    parser.add_argument(
+        "reports", nargs="+",
+        help="XML reports, Allure *-result.json files or directories (use - once for XML stdin)",
+    )
     parser.add_argument("--min-runs", type=int, default=3, help="minimum runs before a test can be called flaky (default 3)")
     parser.add_argument(
         "--min-score",
@@ -163,8 +166,15 @@ def main(argv: list[str] | None = None) -> int:
         directory = Path(argument)
         if directory.is_dir():
             files = sorted(path for path in directory.glob("*.xml") if path.is_file())
+            # Allure writes one file per test, so a results directory is one run.
+            if any(p.is_file() for p in directory.glob("*-result.json")):
+                # XML attachments and environment metadata are not test reports.
+                files = [
+                    p for p in files if p.name != "environment.xml" and not p.name.endswith("-attachment.xml")
+                ]
+                files.append(directory)
             if not files:
-                parser.error(f"No XML reports found in {directory}")
+                parser.error(f"No XML reports found in {directory} and no Allure *-result.json files")
             reports.extend(str(path) for path in files)
         else:
             reports.append(argument)
@@ -189,6 +199,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         except IsADirectoryError:
             print(f"error: report path is a directory, not a file: {path}", file=sys.stderr)
+            return 2
+        except AllureParseError as exc:
+            print(f"error: could not parse Allure result {exc}", file=sys.stderr)
             return 2
         except ET.ParseError as exc:
             print(f"error: could not parse XML report {path}: {exc}", file=sys.stderr)
