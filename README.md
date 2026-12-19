@@ -195,6 +195,31 @@ Open the report in a browser or keep the file as a CI artifact. It needs no
 external assets and includes every matching flaky test, highest score first.
 `--min-score` and `--fail-on-flaky` still apply.
 
+### pre-commit
+
+Add this to `.pre-commit-config.yaml`. Replace the placeholder with a commit
+or release tag that contains `.pre-commit-hooks.yaml`; `v0.2.0` does not
+include the hook.
+
+```yaml
+repos:
+  - repo: https://github.com/karthik1219/flakyguard
+    rev: <commit-or-tag-containing-the-hook>
+    hooks:
+      - id: flakyguard
+        stages: [manual]
+```
+
+After generating at least three XML reports from repeated runs of the same
+suite, pass them all to the hook, even if they are not staged:
+
+```bash
+pre-commit run flakyguard --hook-stage manual --verbose --files reports/run1.xml reports/run2.xml reports/run3.xml
+```
+
+The hook reports flaky tests without failing by default. To fail when it finds
+one, add `args: [--fail-on-flaky]` under the hook entry.
+
 ### Options
 
 | Flag | Meaning |
