@@ -1,6 +1,7 @@
 import argparse
 import csv
 import json
+from io import StringIO
 import math
 import os
 import re
@@ -133,6 +134,10 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--json", action="store_true", help="output JSON instead of a table")
     output.add_argument("--ctrf", action="store_true", help="output CTRF JSON for the last input report")
     output.add_argument("--markdown", action="store_true", help="output matching flaky tests as a Markdown table")
+    parser.add_argument(
+        "--output", type=Path, metavar="FILE",
+        help="write the table, JSON, CSV, or Markdown report to FILE",
+    )
     parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
     parser.add_argument(
         "--max-flaky",
@@ -161,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         help="disable ANSI color formatting in terminal output",
     )
     args = parser.parse_args(argv)
+    if args.output is not None and (args.html is not None or args.ctrf):
+        parser.error("--output cannot be combined with --html or --ctrf")
     if not 0 <= args.min_score <= 1:
         parser.error("--min-score must be between 0 and 1")
     if args.min_fails is not None and args.min_fails < 1:
@@ -256,16 +263,18 @@ def main(argv: list[str] | None = None) -> int:
     flaky = [r for r in matching if r["flaky"]]
 
     no_color = args.no_color or bool(os.getenv("NO_COLOR"))
-    use_color = not no_color and sys.stdout.isatty()
+    report_buffer = StringIO(newline="") if args.output is not None else None
+    stream = report_buffer if report_buffer is not None else sys.stdout
+    use_color = not no_color and stream.isatty()
 
     if args.csv:
-        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer = csv.writer(stream, lineterminator="\n")
         fields = ("flake_score", "passes", "fails", "skips", "runs")
         writer.writerow((*fields, "test"))
         for row in flaky:
             writer.writerow([row[field] for field in fields] + [row["name"]])
     elif args.markdown:
-        print(render_markdown(flaky))
+        print(render_markdown(flaky), file=stream)
     elif args.json:
         if args.explain:
             for r in matching:
@@ -284,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
                         else "Not flagged as flaky"
                     ),
                 }
-        print(json.dumps({"flaky": flaky, "all": matching}, indent=2))
+        print(json.dumps({"flaky": flaky, "all": matching}, indent=2), file=stream)
     elif args.ctrf:
         print(render_ctrf(last_run, matching, len(reports), package_version))
     elif args.html is not None:
@@ -297,10 +306,10 @@ def main(argv: list[str] | None = None) -> int:
         table_rows = matching if args.show_all else flaky
         shown = table_rows if args.top is None else table_rows[: args.top]
         if not table_rows:
-            print(f"No flaky tests found across {len(reports)} report(s).")
+            print(f"No flaky tests found across {len(reports)} report(s).", file=stream)
         else:
             header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
-            print(colorize(header, "1", use_color))
+            print(colorize(header, "1", use_color), file=stream)
             if args.sort == "name":
                 shown.sort(key=lambda row: row["name"])
             elif args.sort == "fails":
@@ -311,17 +320,25 @@ def main(argv: list[str] | None = None) -> int:
                 duration = f"{r['avg_duration']:.2f}s"
                 score_str = f"{r['flake_score']:<7}"
                 colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
-                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}")
+                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}", file=stream)
                 if args.explain:
-                    print(explain_flaky_test(r, len(reports)))
+                    print(explain_flaky_test(r, len(reports)), file=stream)
             if len(shown) < len(table_rows):
                 print(
                     f"\nShowing top {len(shown)} of {len(table_rows)} "
                     f"{'tracked' if args.show_all else 'flaky'} test(s) "
-                    f"out of {len(report)} tracked."
+                    f"out of {len(report)} tracked.", file=stream
                 )
             else:
-                print(f"\n{len(flaky)} flaky test(s) out of {len(report)} tracked.")
+                print(f"\n{len(flaky)} flaky test(s) out of {len(report)} tracked.", file=stream)
+
+    if report_buffer is not None:
+        try:
+            args.output.write_text(report_buffer.getvalue(), encoding="utf-8", newline="")
+        except OSError as exc:
+            print(f"error: could not write report {args.output}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        print(f"Wrote report to {args.output}", file=sys.stderr)
 
     if args.fail_on_flaky and flaky:
         return 1

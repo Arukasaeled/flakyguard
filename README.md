@@ -300,3 +300,7 @@ Good-first-issues are open — please take one at a time so more people can cont
 ## License
 
 MIT
+
+Save the default table with `flakyguard reports/*.xml --output report.txt`, or add
+`--json`, `--csv`, or `--markdown` to select a format. The report goes to the file
+and a confirmation goes to stderr; the standard output stays empty.

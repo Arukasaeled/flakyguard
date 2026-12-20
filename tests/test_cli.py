@@ -601,3 +601,32 @@ def test_no_color_flag_and_env_var(tmp_path, capsys, monkeypatch):
     assert main([str(r1), str(r2), str(r3)]) == 0
     out_env = capsys.readouterr().out
     assert "\033[" not in out_env
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"], ["--csv"], ["--markdown"], ["--show-all", "--top", "1", "--explain"], ["--json", "--explain"]])
+def test_output_file_matches_standard_output(tmp_path, capsys, flags):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "report"
+    assert main([*paths, *flags]) == 0
+    expected = capsys.readouterr().out
+    assert expected
+    assert main([*paths, *flags, "--output", str(target)]) == 0
+    assert target.read_bytes() == expected.encode("utf-8")
+    assert capsys.readouterr() == ("", f"Wrote report to {target}\n")
+
+
+def test_output_file_preserves_gate_status(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "report.json"
+    assert main([*paths, "--json", "--output", str(target), "--fail-on-flaky"]) == 1
+    assert json.loads(target.read_text(encoding="utf-8"))["flaky"]
+    assert capsys.readouterr() == ("", f"Wrote report to {target}\n")
+
+
+def test_output_file_reports_write_failure(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--csv", "--output", str(tmp_path)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "could not write report" in result.err
+    assert "Traceback" not in result.err
