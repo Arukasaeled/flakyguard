@@ -147,6 +147,11 @@ def main(argv: list[str] | None = None) -> int:
         help="exit 1 if more than N flaky tests are found (CI flaky budget)",
     )
     parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="print only flaky test names and the summary instead of a table",
+    )
+    parser.add_argument(
         "--show-all",
         action="store_true",
         help="table also lists stable tests, not only flaky ones",
@@ -252,8 +257,9 @@ def main(argv: list[str] | None = None) -> int:
         row["name"] for row in report
         if skipped_in_all and row["name"] in skipped_in_all and row["runs"] == 0
     )
-    for name in always_skipped:
-        print(f"warning: {name!r} was skipped in all {len(reports)} reports", file=sys.stderr)
+    if not args.quiet:
+        for name in always_skipped:
+            print(f"warning: {name!r} was skipped in all {len(reports)} reports", file=sys.stderr)
     matching = [
         r
         for r in report
@@ -303,13 +309,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not write HTML report {args.html}: {exc.strerror or exc}", file=sys.stderr)
             return 2
     else:
-        table_rows = matching if args.show_all else flaky
+        show_all = args.show_all and not args.quiet
+        table_rows = matching if show_all else flaky
         shown = table_rows if args.top is None else table_rows[: args.top]
         if not table_rows:
             print(f"No flaky tests found across {len(reports)} report(s).", file=stream)
         else:
-            header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
-            print(colorize(header, "1", use_color), file=stream)
+            if not args.quiet:
+                header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
+                print(colorize(header, "1", use_color), file=stream)
             if args.sort == "name":
                 shown.sort(key=lambda row: row["name"])
             elif args.sort == "fails":
@@ -317,20 +325,25 @@ def main(argv: list[str] | None = None) -> int:
             elif args.sort == "duration":
                 shown.sort(key=lambda row: row["avg_duration"], reverse=True)
             for r in shown:
+                if args.quiet:
+                    print(r["name"], file=stream)
+                    continue
                 duration = f"{r['avg_duration']:.2f}s"
                 score_str = f"{r['flake_score']:<7}"
                 colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
                 print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}", file=stream)
                 if args.explain:
                     print(explain_flaky_test(r, len(reports)), file=stream)
+            if not args.quiet:
+                print(file=stream)
             if len(shown) < len(table_rows):
                 print(
-                    f"\nShowing top {len(shown)} of {len(table_rows)} "
-                    f"{'tracked' if args.show_all else 'flaky'} test(s) "
+                    f"Showing top {len(shown)} of {len(table_rows)} "
+                    f"{'tracked' if show_all else 'flaky'} test(s) "
                     f"out of {len(report)} tracked.", file=stream
                 )
             else:
-                print(f"\n{len(flaky)} flaky test(s) out of {len(report)} tracked.", file=stream)
+                print(f"{len(flaky)} flaky test(s) out of {len(report)} tracked.", file=stream)
 
     if report_buffer is not None:
         try:
@@ -338,15 +351,17 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"error: could not write report {args.output}: {exc.strerror or exc}", file=sys.stderr)
             return 2
-        print(f"Wrote report to {args.output}", file=sys.stderr)
+        if not args.quiet:
+            print(f"Wrote report to {args.output}", file=sys.stderr)
 
     if args.fail_on_flaky and flaky:
         return 1
     if args.max_flaky is not None and len(flaky) > args.max_flaky:
-        print(
-            f"error: {len(flaky)} flaky test(s) exceed --max-flaky budget of {args.max_flaky}",
-            file=sys.stderr,
-        )
+        if not args.quiet:
+            print(
+                f"error: {len(flaky)} flaky test(s) exceed --max-flaky budget of {args.max_flaky}",
+                file=sys.stderr,
+            )
         return 1
     return 0
 

@@ -90,6 +90,47 @@ def test_version_uses_package_metadata_without_reports(monkeypatch, capsys):
     assert capsys.readouterr().out == "flakyguard 2.3.4\n"
 
 
+def test_quiet_prints_only_flagged_names_and_summary(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--quiet", "--show-all", "--explain", "--fail-on-flaky"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "S::coin\nS::mostly\n2 flaky test(s) out of 3 tracked.\n"
+    assert captured.err == ""
+
+    assert main([*paths, "--quiet", "--top", "1", "--max-flaky", "1"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "S::coin\nShowing top 1 of 2 flaky test(s) out of 3 tracked.\n"
+    assert captured.err == ""
+
+
+def test_quiet_output_file_preserves_gate_status_without_console_output(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "report.txt"
+    assert main([*paths, "--quiet", "--output", str(target), "--fail-on-flaky"]) == 1
+    assert target.read_text(encoding="utf-8") == "S::coin\nS::mostly\n2 flaky test(s) out of 3 tracked.\n"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_quiet_with_no_flaky_tests_and_skips(tmp_path, capsys):
+    report = tmp_path / "skipped.xml"
+    report.write_text('<testsuite><testcase name="always"><skipped/></testcase></testsuite>')
+    assert main([str(report), "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "No flaky tests found across 1 report(s).\n"
+    assert captured.err == ""
+
+
+def test_quiet_preserves_json_and_input_errors(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--json"]) == 0
+    report = capsys.readouterr().out
+    assert main([*paths, "--json", "--quiet"]) == 0
+    assert capsys.readouterr().out == report
+
+    assert main([str(tmp_path / "missing.xml"), "--quiet"]) == 2
+    assert "report file not found" in capsys.readouterr().err
+
+
 def test_top_limits_table_rows(tmp_path, capsys):
     paths = write_reports(tmp_path)
     assert main([*paths, "--top", "1"]) == 0

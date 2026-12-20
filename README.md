@@ -259,6 +259,7 @@ one, add `args: [--fail-on-flaky]` under the hook entry.
 | `--fail-on-flaky` | Exit 1 if any flaky test meets the minimum score |
 | `--max-flaky N` | Exit 1 if more than N flaky tests are found (CI flaky budget; N ≥ 0) |
 | `--show-all` | Table also lists stable tests, not only flaky ones |
+| `--quiet` | Print only flagged test names and the summary instead of a table. Omit skip warnings and budget messages. CI exit codes, input errors and exported reports are unchanged. |
 
 ## How the score works
 
