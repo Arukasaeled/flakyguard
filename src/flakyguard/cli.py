@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=None,
         metavar="SCORE",
-        help="only report tests with a score at least SCORE (0 to 1, default 0)",
+        help="only report tests with a score at least SCORE (0 to 1, default 0; or [tool.flakyguard] min_score)",
     )
     parser.add_argument(
         "--min-fails",
@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=None,
         metavar="N",
-        help="exit 1 if more than N flaky tests are found (CI flaky budget)",
+        help="exit 1 if more than N flaky tests are found (CI flaky budget; or [tool.flakyguard] max_flaky)",
     )
     parser.add_argument(
         "--quiet",
