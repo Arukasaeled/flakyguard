@@ -45,13 +45,14 @@ def test_load_config_without_section(tmp_path):
 def test_load_config_parses_all_keys(tmp_path):
     path = write_config(
         tmp_path,
-        "min_runs = 5\nmin_score = 1\nmax_flaky = 0\nfail_on_flaky = true\n",
+        "min_runs = 5\nmin_score = 1\nmax_flaky = 0\nsort = 'name'\nfail_on_flaky = true\n",
     )
     assert load_config(path) == {
         "min_runs": 5,
         "min_score": 1.0,
         "max_flaky": 0,
         "fail_on_flaky": True,
+        "sort": "name",
     }
 
 
@@ -75,6 +76,7 @@ def test_load_config_unknown_key(tmp_path):
         "max_flaky = 1.5\n",
         "min_score = 'high'\n",
         "fail_on_flaky = 'yes'\n",
+        "sort = 'fast'\n",
     ],
 )
 def test_load_config_wrong_types(tmp_path, body):
