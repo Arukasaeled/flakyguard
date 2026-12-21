@@ -12,7 +12,10 @@ except ModuleNotFoundError:  # Python 3.10; tomllib landed in 3.11.
 
 CONFIG_FILENAME = "pyproject.toml"
 
-SUPPORTED_KEYS = frozenset({"min_runs", "min_score", "max_flaky", "fail_on_flaky"})
+SUPPORTED_KEYS = frozenset(
+    {"min_runs", "min_score", "max_flaky", "fail_on_flaky", "sort"}
+)
+SORT_CHOICES = frozenset({"score", "name", "fails", "duration"})
 
 
 class ConfigError(ValueError):
@@ -29,6 +32,11 @@ def _validate(key: str, value: Any) -> Any:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ConfigError("[tool.flakyguard] min_score must be a number")
         return float(value)
+    if key == "sort":
+        if value not in SORT_CHOICES:
+            choices = ", ".join(sorted(SORT_CHOICES))
+            raise ConfigError(f"[tool.flakyguard] sort must be one of: {choices}")
+        return value
     if not isinstance(value, bool):
         raise ConfigError("[tool.flakyguard] fail_on_flaky must be true or false")
     return value
