@@ -240,6 +240,23 @@ pre-commit run flakyguard --hook-stage manual --verbose --files reports/run1.xml
 The hook reports flaky tests without failing by default. To fail when it finds
 one, add `args: [--fail-on-flaky]` under the hook entry.
 
+### Configuration
+
+Set defaults in a `[tool.flakyguard]` table in `pyproject.toml` in the
+working directory, so CI does not need to repeat flags:
+
+```toml
+[tool.flakyguard]
+min_runs = 5
+min_score = 0.5
+max_flaky = 0
+fail_on_flaky = true
+```
+
+Command-line flags take precedence over the config file (use
+`--no-fail-on-flaky` to override `fail_on_flaky = true`). Unknown keys,
+wrong types, and invalid TOML are reported as errors.
+
 ### Options
 
 | Flag | Meaning |
