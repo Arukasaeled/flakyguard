@@ -671,3 +671,61 @@ def test_output_file_reports_write_failure(tmp_path, capsys):
     assert result.out == ""
     assert "could not write report" in result.err
     assert "Traceback" not in result.err
+
+
+def test_github_step_summary_appends_filtered_table(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    summary = tmp_path / "step.md"
+    summary.write_text("### Earlier step\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    assert main([*paths, "--json", "--min-score", "0.9", "--fail-on-flaky"]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert [row["name"] for row in payload["flaky"]] == ["S::coin"]
+    assert captured.err == ""
+
+    job_summary = summary.read_text(encoding="utf-8")
+    assert job_summary.startswith("### Earlier step\n\n")
+    assert "### FlakyGuard" in job_summary
+    assert "| Score | Pass | Fail | Avg duration | Test |" in job_summary
+    assert "| S::coin |" in job_summary
+    assert "S::mostly" not in job_summary
+    assert "S::stable" not in job_summary
+
+
+def test_github_step_summary_mentions_no_flakes(tmp_path, monkeypatch):
+    paths = write_reports(tmp_path)
+    summary = tmp_path / "step.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    assert main([paths[0], "--quiet", "--fail-on-flaky"]) == 0
+    job_summary = summary.read_text(encoding="utf-8")
+    assert "No flaky tests found across 1 report(s)." in job_summary
+    assert "| Score | Pass | Fail | Avg duration | Test |" in job_summary
+
+
+def test_missing_github_step_summary_preserves_output(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    assert main([*paths, "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "S::coin\nS::mostly\n2 flaky test(s) out of 3 tracked.\n"
+    )
+    assert captured.err == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "run0.xml", "run1.xml", "run2.xml", "run3.xml",
+    ]
+
+
+def test_failed_github_step_summary_write_preserves_gate_exit(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "missing" / "step.md"))
+
+    assert main([*paths, "--quiet", "--fail-on-flaky"]) == 1
+    assert "could not write GitHub Actions step summary" in capsys.readouterr().err
+
+    assert main([*paths, "--quiet"]) == 0
+    assert "could not write GitHub Actions step summary" in capsys.readouterr().err
