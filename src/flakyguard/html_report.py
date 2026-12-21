@@ -10,7 +10,7 @@ def render_report(rows: list[dict], report_count: int) -> str:
     else:
         cells = [
             "  <tr>"
-            f"<th scope=\"row\">{escape(row['name'])}</th>"
+            f"<th scope=\"row\">{escape(row['name'])}{' (new)' if row.get('new') else ''}</th>"
             f"<td>{row['flake_score']}</td>"
             f"<td>{row['passes']}</td><td>{row['fails']}</td>"
             f"<td>{row['skips']}</td><td>{row['runs']}</td>"
