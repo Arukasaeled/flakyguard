@@ -194,7 +194,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         directory = Path(argument)
         if directory.is_dir():
-            files = sorted(path for path in directory.glob("*.xml") if path.is_file())
+            files = sorted(
+                path
+                for path in (*directory.glob("*.xml"), *directory.glob("*.xml.gz"))
+                if path.is_file()
+            )
             # Allure writes one file per test, so a results directory is one run.
             if any(p.is_file() for p in directory.glob("*-result.json")):
                 # XML attachments and environment metadata are not test reports.
@@ -237,6 +241,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        except EOFError as exc:
+            print(f"error: could not read report {path}: {exc}", file=sys.stderr)
             return 2
         results.extend(last_run)
         skipped = {result.name for result in last_run if result.status == "skipped"}
