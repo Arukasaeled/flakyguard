@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         help="table also lists stable tests, not only flaky ones",
     )
     parser.add_argument(
-        "--sort", choices=("score", "name", "fails", "duration"), default="score",
+        "--sort", choices=("score", "name", "fails", "duration"), default=None,
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
     parser.add_argument(
@@ -185,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
         args.max_flaky = config.get("max_flaky")
     if args.fail_on_flaky is None:
         args.fail_on_flaky = config.get("fail_on_flaky", False)
+    if args.sort is None:
+        args.sort = config.get("sort", "score")
     if args.output is not None and (args.html is not None or args.ctrf):
         parser.error("--output cannot be combined with --html or --ctrf")
     if not 0 <= args.min_score <= 1:
