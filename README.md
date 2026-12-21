@@ -251,6 +251,7 @@ min_runs = 5
 min_score = 0.5
 max_flaky = 0
 fail_on_flaky = true
+sort = "name"
 ```
 
 Command-line flags take precedence over the config file (use
