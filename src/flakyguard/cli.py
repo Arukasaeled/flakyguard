@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from shutil import copyfileobj
@@ -84,6 +85,15 @@ def render_ctrf(
     }, indent=2, allow_nan=False)
 
 
+def same_path(left: Path, right: Path) -> bool:
+    if left.resolve() == right.resolve():
+        return True
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
@@ -137,6 +147,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output", type=Path, metavar="FILE",
         help="write the table, JSON, CSV, or Markdown report to FILE",
+    )
+    parser.add_argument(
+        "--history", type=Path, metavar="FILE",
+        help="append one JSONL summary to FILE after generating the report",
     )
     parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
     parser.add_argument(
@@ -211,6 +225,16 @@ def main(argv: list[str] | None = None) -> int:
             reports.extend(str(path) for path in files)
         else:
             reports.append(argument)
+
+    if args.history is not None:
+        other_paths = [Path(path) for path in reports if path != "-"]
+        other_paths.extend(path for path in (args.output, args.html) if path is not None)
+        try:
+            if any(same_path(args.history, path) for path in other_paths):
+                parser.error("--history must use a different file from input and output reports")
+        except (OSError, RuntimeError) as exc:
+            print(f"error: could not check history path {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     results = []
     last_run = []
@@ -360,6 +384,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not args.quiet:
             print(f"Wrote report to {args.output}", file=sys.stderr)
+
+    if args.history is not None:
+        summary = {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "reports": len(reports),
+            "total_tests": len(report),
+            "flaky_tests": len(flaky),
+        }
+        try:
+            with args.history.open("a+b") as history:
+                # Do not join a new JSON record to a partially written one.
+                if history.tell():
+                    history.seek(-1, os.SEEK_END)
+                    if history.read(1) != b"\n":
+                        raise ValueError("existing history must end with a newline")
+                history.write((json.dumps(summary) + "\n").encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"error: could not append history {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     if args.fail_on_flaky and flaky:
         return 1
