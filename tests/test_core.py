@@ -151,3 +151,20 @@ def test_parse_report_streams_large_junit_and_testng_reports(tmp_path, monkeypat
     testng_results = parse_report(str(testng_path))
     assert len(testng_results) == 2500
     assert testng_results[0].name == "C::m0" and testng_results[0].status == "passed"
+
+
+def test_parse_gzipped_junit_and_testng_reports(tmp_path):
+    import gzip
+    from flakyguard.core import parse_report
+
+    junit_gz = tmp_path / "junit.xml.gz"
+    junit_gz.write_bytes(gzip.compress(JUNIT.encode("utf-8")))
+    junit_xml = tmp_path / "junit.xml"
+    junit_xml.write_text(JUNIT, encoding="utf-8")
+    assert parse_report(str(junit_gz)) == parse_report(str(junit_xml))
+
+    testng_gz = tmp_path / "testng-results.xml.gz"
+    testng_gz.write_bytes(gzip.compress(TESTNG.encode("utf-8")))
+    testng_xml = tmp_path / "testng-results.xml"
+    testng_xml.write_text(TESTNG, encoding="utf-8")
+    assert parse_report(str(testng_gz)) == parse_report(str(testng_xml))

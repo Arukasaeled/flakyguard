@@ -131,6 +131,12 @@ turn an upstream test failure into a success. Three reports are enough for the g
 run, but do not prove that every repetition uploaded a report. If every report
 is required, compare the number of XML files with the expected repetition count.
 
+When GitHub Actions provides `GITHUB_STEP_SUMMARY`, FlakyGuard also appends
+a Markdown table of matching flaky tests to that step's job summary. This
+works with other output formats and shows results even when the flaky gate
+fails. Outside GitHub Actions, output is unchanged unless you set that
+environment variable yourself.
+
 #### Jenkins
 
 Use `stash` / `unstash` (or `copyArtifacts`) to gather XML reports across runs into `reports/`, then run:
@@ -255,10 +261,42 @@ pre-commit run flakyguard --hook-stage manual --verbose --files reports/run1.xml
 The hook reports flaky tests without failing by default. To fail when it finds
 one, add `args: [--fail-on-flaky]` under the hook entry.
 
+### Configuration
+
+Set defaults in a `[tool.flakyguard]` table in `pyproject.toml` in the
+working directory, so CI does not need to repeat flags:
+
+```toml
+[tool.flakyguard]
+min_runs = 5
+min_score = 0.5
+max_flaky = 0
+fail_on_flaky = true
+sort = "name"
+```
+
+Command-line flags take precedence over the config file (use
+`--no-fail-on-flaky` to override `fail_on_flaky = true`). Unknown keys,
+wrong types, and invalid TOML are reported as errors.
+
+### Track runs over time
+
+```bash
+flakyguard reports/*.xml --history flaky-history.jsonl --fail-on-flaky
+```
+
+Each invocation that finishes reporting appends one JSON line to a separate
+history file, including when the flaky-test gate exits with code 1. The line
+contains the UTC `timestamp`, number of input `reports`, number of distinct
+`total_tests` after name filters, and `flaky_tests` counted by the gate (before
+table truncation). Invalid inputs do not add a row. Use the same filters
+across runs if you want to compare counts.
+
 ### Options
 
 | Flag | Meaning |
 |---|---|
+| `--history FILE` | Create or append a JSONL summary without altering the usual report. |
 | `--version` | Print the package version and exit without reading reports |
 | `--min-runs N` | Runs required before a test can be called flaky (default 3) |
 | `--include REGEX` | Track only tests whose full name matches a Python regular expression, e.g. `--include '^LoginTest::'`. |

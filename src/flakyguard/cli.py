@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from shutil import copyfileobj
@@ -14,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from .core import TestResult, analyze, explain_flaky_test, parse_report
 from .core import AllureParseError, TestResult, analyze, parse_report
+from .config import ConfigError, load_config
 from .html_report import render_report
 
 
@@ -117,6 +119,15 @@ def render_ctrf(
     }, indent=2, allow_nan=False)
 
 
+def same_path(left: Path, right: Path) -> bool:
+    if left.resolve() == right.resolve():
+        return True
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
@@ -132,13 +143,13 @@ def main(argv: list[str] | None = None) -> int:
         "reports", nargs="+",
         help="XML reports, Allure *-result.json files or directories (use - once for XML stdin)",
     )
-    parser.add_argument("--min-runs", type=int, default=3, help="minimum runs before a test can be called flaky (default 3)")
+    parser.add_argument("--min-runs", type=int, default=None, help="minimum runs before a test can be called flaky (default 3, or [tool.flakyguard] min_runs)")
     parser.add_argument(
         "--min-score",
         type=float,
-        default=0.0,
+        default=None,
         metavar="SCORE",
-        help="only report tests with a score at least SCORE (0 to 1, default 0)",
+        help="only report tests with a score at least SCORE (0 to 1, default 0; or [tool.flakyguard] min_score)",
     )
     parser.add_argument(
         "--min-fails",
@@ -176,13 +187,18 @@ def main(argv: list[str] | None = None) -> int:
         "--output", type=Path, metavar="FILE",
         help="write the table, JSON, CSV, or Markdown report to FILE",
     )
-    parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
+    parser.add_argument("--fail-on-flaky", action=argparse.BooleanOptionalAction, default=None, help="exit 1 if any flaky test is found (for CI gates; or [tool.flakyguard] fail_on_flaky)")
+    parser.add_argument(
+        "--history", type=Path, metavar="FILE",
+        help="append one JSONL summary to FILE after generating the report",
+    )
+  
     parser.add_argument(
         "--max-flaky",
         type=int,
         default=None,
         metavar="N",
-        help="exit 1 if more than N flaky tests are found (CI flaky budget)",
+        help="exit 1 if more than N flaky tests are found (CI flaky budget; or [tool.flakyguard] max_flaky)",
     )
     parser.add_argument(
         "--quiet",
@@ -195,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         help="table also lists stable tests, not only flaky ones",
     )
     parser.add_argument(
-        "--sort", choices=("score", "name", "fails", "duration"), default="score",
+        "--sort", choices=("score", "name", "fails", "duration"), default=None,
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
     parser.add_argument(
@@ -209,6 +225,21 @@ def main(argv: list[str] | None = None) -> int:
         help="disable ANSI color formatting in terminal output",
     )
     args = parser.parse_args(argv)
+    # [tool.flakyguard] in ./pyproject.toml supplies defaults; flags win.
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        parser.error(str(exc))
+    if args.min_runs is None:
+        args.min_runs = config.get("min_runs", 3)
+    if args.min_score is None:
+        args.min_score = config.get("min_score", 0.0)
+    if args.max_flaky is None:
+        args.max_flaky = config.get("max_flaky")
+    if args.fail_on_flaky is None:
+        args.fail_on_flaky = config.get("fail_on_flaky", False)
+    if args.sort is None:
+        args.sort = config.get("sort", "score")
     if args.output is not None and (args.html is not None or args.ctrf):
         parser.error("--output cannot be combined with --html or --ctrf")
     if not 0 <= args.min_score <= 1:
@@ -240,7 +271,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         directory = Path(argument)
         if directory.is_dir():
-            files = sorted(path for path in directory.glob("*.xml") if path.is_file())
+            files = sorted(
+                path
+                for path in (*directory.glob("*.xml"), *directory.glob("*.xml.gz"))
+                if path.is_file()
+            )
             # Allure writes one file per test, so a results directory is one run.
             if any(p.is_file() for p in directory.glob("*-result.json")):
                 # XML attachments and environment metadata are not test reports.
@@ -253,6 +288,16 @@ def main(argv: list[str] | None = None) -> int:
             reports.extend(str(path) for path in files)
         else:
             reports.append(argument)
+
+    if args.history is not None:
+        other_paths = [Path(path) for path in reports if path != "-"]
+        other_paths.extend(path for path in (args.output, args.html) if path is not None)
+        try:
+            if any(same_path(args.history, path) for path in other_paths):
+                parser.error("--history must use a different file from input and output reports")
+        except (OSError, RuntimeError) as exc:
+            print(f"error: could not check history path {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     results = []
     last_run = []
@@ -283,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        except EOFError as exc:
+            print(f"error: could not read report {path}: {exc}", file=sys.stderr)
             return 2
         results.extend(last_run)
         skipped = {result.name for result in last_run if result.status == "skipped"}
@@ -405,6 +453,38 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not args.quiet:
             print(f"Wrote report to {args.output}", file=sys.stderr)
+
+    summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        heading = f"{len(flaky)} flaky test(s) found across {len(reports)} report(s)."
+        if not flaky:
+            heading = f"No flaky tests found across {len(reports)} report(s)."
+        try:
+            with Path(summary_path).open("a", encoding="utf-8", newline="\n") as summary:
+                summary.write(f"\n### FlakyGuard\n\n{heading}\n\n{render_markdown(flaky)}\n")
+        except OSError as exc:
+            print(
+                f"warning: could not write GitHub Actions step summary: {exc}",
+                file=sys.stderr,
+            )
+    if args.history is not None:
+        summary = {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "reports": len(reports),
+            "total_tests": len(report),
+            "flaky_tests": len(flaky),
+        }
+        try:
+            with args.history.open("a+b") as history:
+                # Do not join a new JSON record to a partially written one.
+                if history.tell():
+                    history.seek(-1, os.SEEK_END)
+                    if history.read(1) != b"\n":
+                        raise ValueError("existing history must end with a newline")
+                history.write((json.dumps(summary) + "\n").encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"error: could not append history {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     if args.fail_on_flaky and flaky:
         return 1

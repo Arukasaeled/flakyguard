@@ -740,3 +740,162 @@ def test_invalid_baseline_is_an_error(tmp_path, capsys, body):
     assert main([*paths, "--baseline", str(baseline)]) == 2
     captured = capsys.readouterr()
     assert captured.out == "" and "invalid baseline" in captured.err
+def test_github_step_summary_appends_filtered_table(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    summary = tmp_path / "step.md"
+    summary.write_text("### Earlier step\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    assert main([*paths, "--json", "--min-score", "0.9", "--fail-on-flaky"]) == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert [row["name"] for row in payload["flaky"]] == ["S::coin"]
+    assert captured.err == ""
+
+    job_summary = summary.read_text(encoding="utf-8")
+    assert job_summary.startswith("### Earlier step\n\n")
+    assert "### FlakyGuard" in job_summary
+    assert "| Score | Pass | Fail | Avg duration | Test |" in job_summary
+    assert "| S::coin |" in job_summary
+    assert "S::mostly" not in job_summary
+    assert "S::stable" not in job_summary
+
+
+def test_github_step_summary_mentions_no_flakes(tmp_path, monkeypatch):
+    paths = write_reports(tmp_path)
+    summary = tmp_path / "step.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    assert main([paths[0], "--quiet", "--fail-on-flaky"]) == 0
+    job_summary = summary.read_text(encoding="utf-8")
+    assert "No flaky tests found across 1 report(s)." in job_summary
+    assert "| Score | Pass | Fail | Avg duration | Test |" in job_summary
+
+
+def test_missing_github_step_summary_preserves_output(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    assert main([*paths, "--quiet"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "S::coin\nS::mostly\n2 flaky test(s) out of 3 tracked.\n"
+    )
+    assert captured.err == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "run0.xml", "run1.xml", "run2.xml", "run3.xml",
+    ]
+
+
+def test_failed_github_step_summary_write_preserves_gate_exit(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "missing" / "step.md"))
+
+    assert main([*paths, "--quiet", "--fail-on-flaky"]) == 1
+    assert "could not write GitHub Actions step summary" in capsys.readouterr().err
+
+    assert main([*paths, "--quiet"]) == 0
+    assert "could not write GitHub Actions step summary" in capsys.readouterr().err
+
+def test_gzipped_and_plain_xml_reports_combine_via_cli_and_directory(tmp_path, capsys):
+    import gzip
+
+    plain_paths = write_reports(tmp_path)
+    gz_dir = tmp_path / "gz_only"
+    gz_dir.mkdir()
+
+    # Mix plain .xml (runs 0, 1) with .xml.gz (runs 2, 3) on explicit paths
+    mixed = [plain_paths[0], plain_paths[1]]
+    for i in (2, 3):
+        gz_file = tmp_path / f"run{i}.xml.gz"
+        gz_file.write_bytes(gzip.compress(RUNS[i].encode("utf-8")))
+        mixed.append(str(gz_file))
+
+    assert main([*mixed, "--json", "--fail-on-flaky"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in data["flaky"]] == ["S::coin", "S::mostly"]
+
+    # Directory containing both .xml and .xml.gz reports
+    for i, body in enumerate(RUNS):
+        if i % 2 == 0:
+            (gz_dir / f"run{i}.xml.gz").write_bytes(gzip.compress(body.encode("utf-8")))
+        else:
+            (gz_dir / f"run{i}.xml").write_text(body, encoding="utf-8")
+
+    assert main([str(gz_dir), "--json", "--fail-on-flaky"]) == 1
+    dir_data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in dir_data["flaky"]] == ["S::coin", "S::mostly"]
+
+
+def test_corrupt_gzipped_report_exits_2_cleanly(tmp_path, capsys):
+    bad = tmp_path / "broken.xml.gz"
+    bad.write_bytes(b"not a gzip stream")
+    assert main([str(bad)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "could not read report" in captured.err
+    assert "Traceback" not in captured.err
+
+def test_history_creates_and_appends_filtered_summary(tmp_path, capsys):
+    from datetime import datetime, timezone
+
+    paths = write_reports(tmp_path)
+    target = tmp_path / "history.jsonl"
+    assert main([*paths, "--json", "--history", str(target)]) == 0
+    first = target.read_bytes()
+    assert first.endswith(b"\n")
+    assert len(first.splitlines()) == 1
+    row = json.loads(first)
+    assert datetime.fromisoformat(row.pop("timestamp")).tzinfo == timezone.utc
+    assert row == {"reports": 4, "total_tests": 3, "flaky_tests": 2}
+    assert len(json.loads(capsys.readouterr().out)["flaky"]) == 2
+
+    assert main([*paths, "--history", str(target), "--min-fails", "2",
+                 "--top", "1", "--fail-on-flaky"]) == 1
+    second = target.read_bytes()
+    assert second.startswith(first)
+    rows = [json.loads(line) for line in second.splitlines()]
+    assert len(rows) == 2
+    assert rows[1]["total_tests"] == 3
+    assert rows[1]["flaky_tests"] == 1
+
+
+def test_history_does_not_record_bad_input(tmp_path):
+    target = tmp_path / "history.jsonl"
+    assert main([str(tmp_path / "missing.xml"), "--history", str(target)]) == 2
+    assert not target.exists()
+
+
+def test_history_write_error_has_friendly_diagnostic(tmp_path, capsys):
+    assert main([*write_reports(tmp_path), "--history", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "could not append history" in err
+    assert "Traceback" not in err
+
+
+def test_history_cannot_share_output_file(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "history.jsonl"
+    target.write_text('{}\n')
+    with pytest.raises(SystemExit) as error:
+        main([*paths, "--history", str(target), "--output", str(target)])
+    assert error.value.code == 2
+    assert "--history must use a different file" in capsys.readouterr().err
+    assert target.read_text() == '{}\n'
+
+
+def test_history_cannot_append_to_input_report(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main([*paths, "--history", paths[0]])
+    assert error.value.code == 2
+    assert "--history must use a different file" in capsys.readouterr().err
+
+
+def test_history_does_not_join_an_unterminated_line(tmp_path, capsys):
+    target = tmp_path / "history.jsonl"
+    target.write_bytes(b'{"partial":')
+    assert main([*write_reports(tmp_path), "--history", str(target)]) == 2
+    assert "existing history must end with a newline" in capsys.readouterr().err
+    assert target.read_bytes() == b'{"partial":'
+
