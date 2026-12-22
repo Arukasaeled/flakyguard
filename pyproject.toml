@@ -9,6 +9,8 @@ description = "Find flaky tests by comparing JUnit/TestNG XML reports from repea
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+# tomllib is stdlib from 3.11; 3.10 needs the tomli backport.
+dependencies = ["tomli>=2.0; python_version < '3.11'"]
 keywords = ["flaky-tests", "testng", "junit", "selenium", "qa", "ci"]
 classifiers = [
   "Development Status :: 3 - Alpha",

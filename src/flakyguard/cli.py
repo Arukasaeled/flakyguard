@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 
 from .core import TestResult, analyze, explain_flaky_test, parse_report
 from .core import AllureParseError, TestResult, analyze, parse_report
+from .config import ConfigError, load_config
 from .html_report import render_report
 
 
@@ -109,13 +110,13 @@ def main(argv: list[str] | None = None) -> int:
         "reports", nargs="+",
         help="XML reports, Allure *-result.json files or directories (use - once for XML stdin)",
     )
-    parser.add_argument("--min-runs", type=int, default=3, help="minimum runs before a test can be called flaky (default 3)")
+    parser.add_argument("--min-runs", type=int, default=None, help="minimum runs before a test can be called flaky (default 3, or [tool.flakyguard] min_runs)")
     parser.add_argument(
         "--min-score",
         type=float,
-        default=0.0,
+        default=None,
         metavar="SCORE",
-        help="only report tests with a score at least SCORE (0 to 1, default 0)",
+        help="only report tests with a score at least SCORE (0 to 1, default 0; or [tool.flakyguard] min_score)",
     )
     parser.add_argument(
         "--min-fails",
@@ -148,17 +149,18 @@ def main(argv: list[str] | None = None) -> int:
         "--output", type=Path, metavar="FILE",
         help="write the table, JSON, CSV, or Markdown report to FILE",
     )
+    parser.add_argument("--fail-on-flaky", action=argparse.BooleanOptionalAction, default=None, help="exit 1 if any flaky test is found (for CI gates; or [tool.flakyguard] fail_on_flaky)")
     parser.add_argument(
         "--history", type=Path, metavar="FILE",
         help="append one JSONL summary to FILE after generating the report",
     )
-    parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
+  
     parser.add_argument(
         "--max-flaky",
         type=int,
         default=None,
         metavar="N",
-        help="exit 1 if more than N flaky tests are found (CI flaky budget)",
+        help="exit 1 if more than N flaky tests are found (CI flaky budget; or [tool.flakyguard] max_flaky)",
     )
     parser.add_argument(
         "--quiet",
@@ -171,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         help="table also lists stable tests, not only flaky ones",
     )
     parser.add_argument(
-        "--sort", choices=("score", "name", "fails", "duration"), default="score",
+        "--sort", choices=("score", "name", "fails", "duration"), default=None,
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
     parser.add_argument(
@@ -185,6 +187,21 @@ def main(argv: list[str] | None = None) -> int:
         help="disable ANSI color formatting in terminal output",
     )
     args = parser.parse_args(argv)
+    # [tool.flakyguard] in ./pyproject.toml supplies defaults; flags win.
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        parser.error(str(exc))
+    if args.min_runs is None:
+        args.min_runs = config.get("min_runs", 3)
+    if args.min_score is None:
+        args.min_score = config.get("min_score", 0.0)
+    if args.max_flaky is None:
+        args.max_flaky = config.get("max_flaky")
+    if args.fail_on_flaky is None:
+        args.fail_on_flaky = config.get("fail_on_flaky", False)
+    if args.sort is None:
+        args.sort = config.get("sort", "score")
     if args.output is not None and (args.html is not None or args.ctrf):
         parser.error("--output cannot be combined with --html or --ctrf")
     if not 0 <= args.min_score <= 1:
