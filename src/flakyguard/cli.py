@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from shutil import copyfileobj
@@ -85,6 +86,15 @@ def render_ctrf(
     }, indent=2, allow_nan=False)
 
 
+def same_path(left: Path, right: Path) -> bool:
+    if left.resolve() == right.resolve():
+        return True
+    try:
+        return left.samefile(right)
+    except FileNotFoundError:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
@@ -140,6 +150,11 @@ def main(argv: list[str] | None = None) -> int:
         help="write the table, JSON, CSV, or Markdown report to FILE",
     )
     parser.add_argument("--fail-on-flaky", action=argparse.BooleanOptionalAction, default=None, help="exit 1 if any flaky test is found (for CI gates; or [tool.flakyguard] fail_on_flaky)")
+    parser.add_argument(
+        "--history", type=Path, metavar="FILE",
+        help="append one JSONL summary to FILE after generating the report",
+    )
+  
     parser.add_argument(
         "--max-flaky",
         type=int,
@@ -210,7 +225,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         directory = Path(argument)
         if directory.is_dir():
-            files = sorted(path for path in directory.glob("*.xml") if path.is_file())
+            files = sorted(
+                path
+                for path in (*directory.glob("*.xml"), *directory.glob("*.xml.gz"))
+                if path.is_file()
+            )
             # Allure writes one file per test, so a results directory is one run.
             if any(p.is_file() for p in directory.glob("*-result.json")):
                 # XML attachments and environment metadata are not test reports.
@@ -223,6 +242,16 @@ def main(argv: list[str] | None = None) -> int:
             reports.extend(str(path) for path in files)
         else:
             reports.append(argument)
+
+    if args.history is not None:
+        other_paths = [Path(path) for path in reports if path != "-"]
+        other_paths.extend(path for path in (args.output, args.html) if path is not None)
+        try:
+            if any(same_path(args.history, path) for path in other_paths):
+                parser.error("--history must use a different file from input and output reports")
+        except (OSError, RuntimeError) as exc:
+            print(f"error: could not check history path {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     results = []
     last_run = []
@@ -253,6 +282,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        except EOFError as exc:
+            print(f"error: could not read report {path}: {exc}", file=sys.stderr)
             return 2
         results.extend(last_run)
         skipped = {result.name for result in last_run if result.status == "skipped"}
@@ -369,6 +401,25 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not args.quiet:
             print(f"Wrote report to {args.output}", file=sys.stderr)
+
+    if args.history is not None:
+        summary = {
+            "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "reports": len(reports),
+            "total_tests": len(report),
+            "flaky_tests": len(flaky),
+        }
+        try:
+            with args.history.open("a+b") as history:
+                # Do not join a new JSON record to a partially written one.
+                if history.tell():
+                    history.seek(-1, os.SEEK_END)
+                    if history.read(1) != b"\n":
+                        raise ValueError("existing history must end with a newline")
+                history.write((json.dumps(summary) + "\n").encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"error: could not append history {args.history}: {exc}", file=sys.stderr)
+            return 2
 
     if args.fail_on_flaky and flaky:
         return 1
