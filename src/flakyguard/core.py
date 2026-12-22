@@ -8,7 +8,8 @@ import math
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import zipfile
 
 
 @dataclass(frozen=True)
@@ -36,79 +37,96 @@ def _open_report(path: str):
         yield raw
 
 
-def _iter_elements(path: str, target_tag: str):
-    """Yield (elem, parent) for finished elements matching ``target_tag`` in streaming order."""
-    stack: list[ET.Element] = []
-    with _open_report(path) as fh:
-        for event, elem in ET.iterparse(fh, events=("start", "end")):
-            if event == "start":
-                stack.append(elem)
-                continue
-            stack.pop()
-            if _local(elem.tag) == target_tag:
-                parent = stack[-1] if stack else None
-                yield elem, parent
-
-
-def parse_junit_xml(path: str) -> list[TestResult]:
-    """Parse a JUnit XML report (Surefire, pytest, Jest, Go, ...)."""
+def _parse_junit_iter(iterator, *, initial_stack: list[ET.Element] | None = None) -> list[TestResult]:
+    """Stream JUnit ``<testcase>`` elements from an ``ET.iterparse`` start/end iterator."""
     results: list[TestResult] = []
-    for case, parent in _iter_elements(path, "testcase"):
-        name = case.get("name", "unknown")
-        classname = case.get("classname", "")
+    stack: list[ET.Element] = list(initial_stack or ())
+    for event, elem in iterator:
+        if event == "start":
+            stack.append(elem)
+            continue
+        if stack:
+            stack.pop()
+        if _local(elem.tag) != "testcase":
+            continue
+        name = elem.get("name", "unknown")
+        classname = elem.get("classname", "")
         full = f"{classname}::{name}" if classname else name
         status = "passed"
-        for child in case:
+        for child in elem:
             tag = _local(child.tag)
             if tag in ("failure", "error"):
                 status = "failed"
             elif tag == "skipped":
                 status = "skipped"
         try:
-            duration = float(case.get("time", 0) or 0)
+            duration = float(elem.get("time", 0) or 0)
         except ValueError:
             duration = 0.0
         results.append(TestResult(full, status, duration))
-        case.clear()
+        elem.clear()
+        parent = stack[-1] if stack else None
         if parent is not None:
-            parent.remove(case)
+            parent.remove(elem)
     return results
+
+
+def _parse_testng_iter(iterator) -> list[TestResult]:
+    """Stream TestNG ``<test-method>`` elements from an ``ET.iterparse`` start/end iterator."""
+    results: list[TestResult] = []
+    classname = ""
+    parent = None
+    for event, method in iterator:
+        tag = _local(method.tag)
+        if tag == "class":
+            classname = method.get("name", "") if event == "start" else ""
+        if event != "start" or tag != "test-method":
+            continue
+        if method.get("is-config") == "true":
+            method.clear()
+            if parent is not None:
+                parent.remove(method)
+            continue
+        name = method.get("name", "unknown")
+        if classname:
+            name = f"{classname}::{name}"
+        outcome = (method.get("status") or "").upper()
+        # TestNG reports unsuccessful attempts that will be retried as SKIP.
+        if outcome == "SKIP" and method.get("retried") == "true":
+            outcome = "FAIL"
+        status = {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(outcome, "skipped")
+        try:
+            duration = float(method.get("duration-ms", 0) or 0) / 1000.0
+        except ValueError:
+            duration = 0.0
+        results.append(TestResult(name, status, duration))
+        method.clear()
+        if parent is not None:
+            parent.remove(method)
+    return results
+
+
+def _parse_xml_stream(fh) -> list[TestResult]:
+    """Detect JUnit vs TestNG from root element and stream-parse the remaining events."""
+    iterator = ET.iterparse(fh, events=("start", "end"))
+    for event, elem in iterator:
+        if event == "start":
+            if _local(elem.tag) == "testng-results":
+                return _parse_testng_iter(iterator)
+            return _parse_junit_iter(iterator, initial_stack=[elem])
+    return []
+
+
+def parse_junit_xml(path: str) -> list[TestResult]:
+    """Parse a JUnit XML report (Surefire, pytest, Jest, Go, ...)."""
+    with _open_report(path) as fh:
+        return _parse_junit_iter(ET.iterparse(fh, events=("start", "end")))
 
 
 def parse_testng_xml(path: str) -> list[TestResult]:
     """Parse a TestNG testng-results.xml report."""
-    results: list[TestResult] = []
-    classname = ""
-    parent = None
     with _open_report(path) as fh:
-        for event, method in ET.iterparse(fh, events=("start", "end")):
-            tag = _local(method.tag)
-            if tag == "class":
-                classname = method.get("name", "") if event == "start" else ""
-            if event != "start" or tag != "test-method":
-                continue
-            if method.get("is-config") == "true":
-                method.clear()
-                if parent is not None:
-                    parent.remove(method)
-                continue
-            name = method.get("name", "unknown")
-            if classname:
-                name = f"{classname}::{name}"
-            outcome = (method.get("status") or "").upper()
-            # TestNG reports unsuccessful attempts that will be retried as SKIP.
-            if outcome == "SKIP" and method.get("retried") == "true":
-                outcome = "FAIL"
-            status = {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(outcome, "skipped")
-            try:
-                duration = float(method.get("duration-ms", 0) or 0) / 1000.0
-            except ValueError:
-                duration = 0.0
-            results.append(TestResult(name, status, duration))
-            method.clear()
-            if parent is not None:
-                parent.remove(method)
-    return results
+        return _parse_testng_iter(ET.iterparse(fh, events=("start", "end")))
 
 
 class AllureParseError(ValueError):
@@ -164,18 +182,39 @@ def parse_allure_json(path: str) -> list[TestResult]:
     return results
 
 
+def _is_zip_xml_member(filename: str) -> bool:
+    """Return True if a zip entry is an XML/gzipped-XML report and not metadata."""
+    posix = PurePosixPath(filename)
+    if "__MACOSX" in posix.parts or posix.name.startswith("._"):
+        return False
+    lower = posix.name.lower()
+    return lower.endswith(".xml") or lower.endswith(".xml.gz")
+
+
+def parse_zip_reports(path: str) -> list[TestResult]:
+    """Stream-parse all JUnit and TestNG XML reports stored inside a .zip archive."""
+    results: list[TestResult] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        for info in sorted(zf.infolist(), key=lambda i: i.filename):
+            if info.is_dir() or not _is_zip_xml_member(info.filename):
+                continue
+            with zf.open(info, "r") as member:
+                if info.filename.lower().endswith(".gz"):
+                    with gzip.GzipFile(fileobj=member, mode="rb") as gz:
+                        results.extend(_parse_xml_stream(gz))
+                else:
+                    results.extend(_parse_xml_stream(member))
+    return results
+
+
 def parse_report(path: str) -> list[TestResult]:
-    """Recognize Allure result paths, then detect JUnit vs TestNG by XML root."""
+    """Recognize Allure result paths, .zip archives, and plain/gzipped JUnit/TestNG XML."""
     if str(path).endswith("-result.json") or Path(path).is_dir():
         return parse_allure_json(path)
-    root_tag = ""
+    if str(path).lower().endswith(".zip") or zipfile.is_zipfile(path):
+        return parse_zip_reports(path)
     with _open_report(path) as fh:
-        for _, elem in ET.iterparse(fh, events=("start",)):
-            root_tag = _local(elem.tag)
-            break
-    if root_tag == "testng-results":
-        return parse_testng_xml(path)
-    return parse_junit_xml(path)
+        return _parse_xml_stream(fh)
 
 
 def flake_score(passes: int, fails: int) -> float:
