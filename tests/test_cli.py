@@ -674,6 +674,46 @@ def test_output_file_reports_write_failure(tmp_path, capsys):
 
 
 
+def test_gzipped_and_plain_xml_reports_combine_via_cli_and_directory(tmp_path, capsys):
+    import gzip
+
+    plain_paths = write_reports(tmp_path)
+    gz_dir = tmp_path / "gz_only"
+    gz_dir.mkdir()
+
+    # Mix plain .xml (runs 0, 1) with .xml.gz (runs 2, 3) on explicit paths
+    mixed = [plain_paths[0], plain_paths[1]]
+    for i in (2, 3):
+        gz_file = tmp_path / f"run{i}.xml.gz"
+        gz_file.write_bytes(gzip.compress(RUNS[i].encode("utf-8")))
+        mixed.append(str(gz_file))
+
+    assert main([*mixed, "--json", "--fail-on-flaky"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in data["flaky"]] == ["S::coin", "S::mostly"]
+
+    # Directory containing both .xml and .xml.gz reports
+    for i, body in enumerate(RUNS):
+        if i % 2 == 0:
+            (gz_dir / f"run{i}.xml.gz").write_bytes(gzip.compress(body.encode("utf-8")))
+        else:
+            (gz_dir / f"run{i}.xml").write_text(body, encoding="utf-8")
+
+    assert main([str(gz_dir), "--json", "--fail-on-flaky"]) == 1
+    dir_data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in dir_data["flaky"]] == ["S::coin", "S::mostly"]
+
+
+def test_corrupt_gzipped_report_exits_2_cleanly(tmp_path, capsys):
+    bad = tmp_path / "broken.xml.gz"
+    bad.write_bytes(b"not a gzip stream")
+    assert main([str(bad)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "could not read report" in captured.err
+    assert "Traceback" not in captured.err
+=======
+
 def test_history_creates_and_appends_filtered_summary(tmp_path, capsys):
     from datetime import datetime, timezone
 
@@ -736,3 +776,4 @@ def test_history_does_not_join_an_unterminated_line(tmp_path, capsys):
     assert main([*write_reports(tmp_path), "--history", str(target)]) == 2
     assert "existing history must end with a newline" in capsys.readouterr().err
     assert target.read_bytes() == b'{"partial":'
+

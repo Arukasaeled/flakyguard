@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import gzip
 import hashlib
 import json
 import math
@@ -21,10 +23,23 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+@contextmanager
+def _open_report(path: str):
+    """Open plain XML or gzip-compressed XML (.xml.gz) as a binary stream."""
+    with open(path, "rb") as raw:
+        magic = raw.read(2)
+        raw.seek(0)
+        if magic == b"\x1f\x8b" or str(path).lower().endswith(".gz"):
+            with gzip.GzipFile(fileobj=raw, mode="rb") as gz:
+                yield gz
+            return
+        yield raw
+
+
 def _iter_elements(path: str, target_tag: str):
     """Yield (elem, parent) for finished elements matching ``target_tag`` in streaming order."""
     stack: list[ET.Element] = []
-    with open(path, "rb") as fh:
+    with _open_report(path) as fh:
         for event, elem in ET.iterparse(fh, events=("start", "end")):
             if event == "start":
                 stack.append(elem)
@@ -65,33 +80,34 @@ def parse_testng_xml(path: str) -> list[TestResult]:
     results: list[TestResult] = []
     classname = ""
     parent = None
-    for event, method in ET.iterparse(path, events=("start", "end")):
-        tag = _local(method.tag)
-        if tag == "class":
-            classname = method.get("name", "") if event == "start" else ""
-        if event != "start" or tag != "test-method":
-            continue
-        if method.get("is-config") == "true":
+    with _open_report(path) as fh:
+        for event, method in ET.iterparse(fh, events=("start", "end")):
+            tag = _local(method.tag)
+            if tag == "class":
+                classname = method.get("name", "") if event == "start" else ""
+            if event != "start" or tag != "test-method":
+                continue
+            if method.get("is-config") == "true":
+                method.clear()
+                if parent is not None:
+                    parent.remove(method)
+                continue
+            name = method.get("name", "unknown")
+            if classname:
+                name = f"{classname}::{name}"
+            outcome = (method.get("status") or "").upper()
+            # TestNG reports unsuccessful attempts that will be retried as SKIP.
+            if outcome == "SKIP" and method.get("retried") == "true":
+                outcome = "FAIL"
+            status = {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(outcome, "skipped")
+            try:
+                duration = float(method.get("duration-ms", 0) or 0) / 1000.0
+            except ValueError:
+                duration = 0.0
+            results.append(TestResult(name, status, duration))
             method.clear()
             if parent is not None:
                 parent.remove(method)
-            continue
-        name = method.get("name", "unknown")
-        if classname:
-            name = f"{classname}::{name}"
-        outcome = (method.get("status") or "").upper()
-        # TestNG reports unsuccessful attempts that will be retried as SKIP.
-        if outcome == "SKIP" and method.get("retried") == "true":
-            outcome = "FAIL"
-        status = {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(outcome, "skipped")
-        try:
-            duration = float(method.get("duration-ms", 0) or 0) / 1000.0
-        except ValueError:
-            duration = 0.0
-        results.append(TestResult(name, status, duration))
-        method.clear()
-        if parent is not None:
-            parent.remove(method)
     return results
 
 
@@ -153,7 +169,7 @@ def parse_report(path: str) -> list[TestResult]:
     if str(path).endswith("-result.json") or Path(path).is_dir():
         return parse_allure_json(path)
     root_tag = ""
-    with open(path, "rb") as fh:
+    with _open_report(path) as fh:
         for _, elem in ET.iterparse(fh, events=("start",)):
             root_tag = _local(elem.tag)
             break
