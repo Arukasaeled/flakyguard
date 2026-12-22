@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites tests="3" failures="1" errors="0" time="2.237995">
+	<testsuite tests="3" failures="1" time="0.021000" name="example.org/sample" timestamp="2025-01-01T00:00:00Z">
+		<properties>
+			<property name="go.version" value="go1.24.4 linux/arm64"></property>
+		</properties>
+		<testcase classname="example.org/sample" name="TestValue" time="0.000000">
+			<failure message="Failed" type="">=== RUN   TestValue&#xA;    check_test.go:7: unexpected value&#xA;--- FAIL: TestValue (0.00s)&#xA;</failure>
+		</testcase>
+		<testcase classname="example.org/sample" name="TestPending" time="0.000000">
+			<skipped message="=== RUN   TestPending&#xA;    check_test.go:6: not configured&#xA;--- SKIP: TestPending (0.00s)&#xA;"></skipped>
+		</testcase>
+		<testcase classname="example.org/sample" name="TestReady" time="0.020000"></testcase>
+	</testsuite>
+</testsuites>
