@@ -402,6 +402,19 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet:
             print(f"Wrote report to {args.output}", file=sys.stderr)
 
+    summary_path = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        heading = f"{len(flaky)} flaky test(s) found across {len(reports)} report(s)."
+        if not flaky:
+            heading = f"No flaky tests found across {len(reports)} report(s)."
+        try:
+            with Path(summary_path).open("a", encoding="utf-8", newline="\n") as summary:
+                summary.write(f"\n### FlakyGuard\n\n{heading}\n\n{render_markdown(flaky)}\n")
+        except OSError as exc:
+            print(
+                f"warning: could not write GitHub Actions step summary: {exc}",
+                file=sys.stderr,
+            )
     if args.history is not None:
         summary = {
             "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),

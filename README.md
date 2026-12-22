@@ -131,6 +131,12 @@ turn an upstream test failure into a success. Three reports are enough for the g
 run, but do not prove that every repetition uploaded a report. If every report
 is required, compare the number of XML files with the expected repetition count.
 
+When GitHub Actions provides `GITHUB_STEP_SUMMARY`, FlakyGuard also appends
+a Markdown table of matching flaky tests to that step's job summary. This
+works with other output formats and shows results even when the flaky gate
+fails. Outside GitHub Actions, output is unchanged unless you set that
+environment variable yourself.
+
 #### Jenkins
 
 Use `stash` / `unstash` (or `copyArtifacts`) to gather XML reports across runs into `reports/`, then run:
