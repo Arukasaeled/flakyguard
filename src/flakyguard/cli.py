@@ -35,6 +35,8 @@ def render_markdown(flaky: list[dict]) -> str:
     for row in flaky:
         name = str(row["name"]).replace("\\", "\\\\").replace("|", "\\|")
         name = name.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+        if row.get("new"):
+            name += " (new)"
         lines.append(
             f"| {row['flake_score']} | {row['passes']} | {row['fails']} "
             f"| {row['avg_duration']:.2f}s | {name} |"
@@ -47,6 +49,37 @@ def name_pattern(value: str) -> re.Pattern[str]:
         return re.compile(value)
     except re.error as exc:
         raise argparse.ArgumentTypeError(f"invalid regular expression: {exc}") from exc
+
+
+class BaselineError(ValueError):
+    """A --baseline file that is not a previous flakyguard JSON report."""
+
+
+def load_baseline(path: str) -> set[str]:
+    """Names of the flaky tests in a previous ``--json`` report.
+
+    Only the ``flaky`` list counts: a test that was merely tracked (stable)
+    in the baseline and is flaky now is a new flaky test.
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise BaselineError(f"baseline file not found: {path}") from None
+    except OSError as exc:
+        raise BaselineError(f"could not read baseline {path}: {exc.strerror or exc}") from None
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise BaselineError(f"invalid baseline {path}: not valid JSON ({exc})") from None
+    rows = data.get("flaky") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("name"), str) for row in rows
+    ):
+        raise BaselineError(
+            f"invalid baseline {path}: expected a flakyguard --json report "
+            'with a "flaky" list of tests'
+        )
+    return {row["name"] for row in rows}
+
+
 def render_ctrf(
     last_run: list[TestResult],
     matching: list[dict],
@@ -139,6 +172,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="show only the N highest flake scores (default: show all)",
     )
+    parser.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help="previous flakyguard --json report; flaky tests absent from it are marked new",
+    )
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--csv", action="store_true", help="output matching flaky tests as CSV")
     output.add_argument("--html", type=Path, metavar="PATH", help="write a standalone HTML report")
@@ -217,6 +255,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.reports.count("-") > 1:
         parser.error("standard input (-) can only be read once")
+
+    baseline: set[str] | None = None
+    if args.baseline is not None:
+        try:
+            baseline = load_baseline(args.baseline)
+        except BaselineError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     reports = []
     for argument in args.reports:
@@ -315,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
         and (args.min_fails is None or r["fails"] >= args.min_fails)
     ]
     flaky = [r for r in matching if r["flaky"]]
+    if baseline is not None:
+        for row in matching:
+            row["new"] = bool(row["flaky"]) and row["name"] not in baseline
 
     no_color = args.no_color or bool(os.getenv("NO_COLOR"))
     report_buffer = StringIO(newline="") if args.output is not None else None
@@ -324,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.csv:
         writer = csv.writer(stream, lineterminator="\n")
         fields = ("flake_score", "passes", "fails", "skips", "runs")
+        if baseline is not None:
+            fields = (*fields, "new")
         writer.writerow((*fields, "test"))
         for row in flaky:
             writer.writerow([row[field] for field in fields] + [row["name"]])
@@ -379,7 +430,8 @@ def main(argv: list[str] | None = None) -> int:
                 duration = f"{r['avg_duration']:.2f}s"
                 score_str = f"{r['flake_score']:<7}"
                 colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
-                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}", file=stream)
+                marker = " (new)" if r.get("new") else ""
+                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}{marker}", file=stream)
                 if args.explain:
                     print(explain_flaky_test(r, len(reports)), file=stream)
             if not args.quiet:

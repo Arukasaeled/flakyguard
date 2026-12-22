@@ -201,6 +201,21 @@ are skipped.
 flakyguard reports/*.xml --json
 ```
 
+### Marking new flaky tests
+
+Save a JSON report, then pass it back as a baseline on a later run. Flaky
+tests that were not flaky in the baseline are marked `(new)` in the table,
+Markdown and HTML output, and get `"new": true` in JSON (and a `new` column
+in CSV); flaky tests already in the baseline get `"new": false`.
+
+```bash
+flakyguard reports/*.xml --json > baseline.json
+flakyguard later/*.xml --baseline baseline.json
+```
+
+A missing or invalid baseline file is an error (exit 2), never silently
+treated as an empty baseline.
+
 ### Markdown output
 
 ```bash
@@ -298,6 +313,7 @@ across runs if you want to compare counts.
 | `--max-flaky N` | Exit 1 if more than N flaky tests are found (CI flaky budget; N ≥ 0) |
 | `--show-all` | Table also lists stable tests, not only flaky ones |
 | `--quiet` | Print only flagged test names and the summary instead of a table. Omit skip warnings and budget messages. CI exit codes, input errors and exported reports are unchanged. |
+| `--baseline FILE` | Previous `--json` report; flaky tests absent from it are marked new |
 
 ## How the score works
 

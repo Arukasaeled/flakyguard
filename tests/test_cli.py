@@ -673,6 +673,73 @@ def test_output_file_reports_write_failure(tmp_path, capsys):
     assert "Traceback" not in result.err
 
 
+def write_baseline(tmp_path, flaky_names, tracked_names=()):
+    path = tmp_path / "baseline.json"
+    path.write_text(json.dumps({
+        "flaky": [{"name": name, "flaky": True} for name in flaky_names],
+        "all": [{"name": name, "flaky": name in flaky_names}
+                for name in (*flaky_names, *tracked_names)],
+    }))
+    return str(path)
+
+
+def test_baseline_marks_only_flaky_tests_absent_from_it_as_new(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    # S::coin was already flaky; S::mostly was only tracked (stable) then,
+    # so becoming flaky now still counts as new.
+    baseline = write_baseline(tmp_path, ["S::coin"], tracked_names=["S::mostly", "S::stable"])
+
+    assert main([*paths, "--baseline", baseline, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {row["name"]: row["new"] for row in payload["flaky"]} == {
+        "S::coin": False, "S::mostly": True,
+    }
+    assert {row["name"]: row["new"] for row in payload["all"]}["S::stable"] is False
+
+    assert main([*paths, "--baseline", baseline]) == 0
+    out = capsys.readouterr().out
+    assert "S::mostly (new)" in out and "S::coin (new)" not in out
+
+    assert main([*paths, "--baseline", baseline, "--csv"]) == 0
+    rows = list(csv.reader(capsys.readouterr().out.splitlines()))
+    assert rows[0][-2:] == ["new", "test"]
+    assert {row[-1]: row[-2] for row in rows[1:]} == {"S::coin": "False", "S::mostly": "True"}
+
+    assert main([*paths, "--baseline", baseline, "--markdown"]) == 0
+    out = capsys.readouterr().out
+    assert "S::mostly (new)" in out and "S::coin (new)" not in out
+
+
+def test_baseline_with_no_flaky_tests_marks_every_flaky_test_new(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    baseline = write_baseline(tmp_path, [])
+    assert main([*paths, "--baseline", baseline, "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [row["new"] for row in payload["flaky"]] == [True, True]
+
+
+def test_missing_baseline_is_an_error(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--baseline", str(tmp_path / "nope.json")]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "baseline file not found" in captured.err
+
+
+@pytest.mark.parametrize("body", [
+    "not json",
+    "[]",
+    '{"all": []}',
+    '{"flaky": "S::coin"}',
+    '{"flaky": [{"flaky": true}]}',
+    '{"flaky": [{"name": 3}]}',
+])
+def test_invalid_baseline_is_an_error(tmp_path, capsys, body):
+    paths = write_reports(tmp_path)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(body)
+    assert main([*paths, "--baseline", str(baseline)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and "invalid baseline" in captured.err
 def test_github_step_summary_appends_filtered_table(tmp_path, monkeypatch, capsys):
     paths = write_reports(tmp_path)
     summary = tmp_path / "step.md"
