@@ -671,3 +671,68 @@ def test_output_file_reports_write_failure(tmp_path, capsys):
     assert result.out == ""
     assert "could not write report" in result.err
     assert "Traceback" not in result.err
+
+
+
+def test_history_creates_and_appends_filtered_summary(tmp_path, capsys):
+    from datetime import datetime, timezone
+
+    paths = write_reports(tmp_path)
+    target = tmp_path / "history.jsonl"
+    assert main([*paths, "--json", "--history", str(target)]) == 0
+    first = target.read_bytes()
+    assert first.endswith(b"\n")
+    assert len(first.splitlines()) == 1
+    row = json.loads(first)
+    assert datetime.fromisoformat(row.pop("timestamp")).tzinfo == timezone.utc
+    assert row == {"reports": 4, "total_tests": 3, "flaky_tests": 2}
+    assert len(json.loads(capsys.readouterr().out)["flaky"]) == 2
+
+    assert main([*paths, "--history", str(target), "--min-fails", "2",
+                 "--top", "1", "--fail-on-flaky"]) == 1
+    second = target.read_bytes()
+    assert second.startswith(first)
+    rows = [json.loads(line) for line in second.splitlines()]
+    assert len(rows) == 2
+    assert rows[1]["total_tests"] == 3
+    assert rows[1]["flaky_tests"] == 1
+
+
+def test_history_does_not_record_bad_input(tmp_path):
+    target = tmp_path / "history.jsonl"
+    assert main([str(tmp_path / "missing.xml"), "--history", str(target)]) == 2
+    assert not target.exists()
+
+
+def test_history_write_error_has_friendly_diagnostic(tmp_path, capsys):
+    assert main([*write_reports(tmp_path), "--history", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "could not append history" in err
+    assert "Traceback" not in err
+
+
+def test_history_cannot_share_output_file(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "history.jsonl"
+    target.write_text('{}\n')
+    with pytest.raises(SystemExit) as error:
+        main([*paths, "--history", str(target), "--output", str(target)])
+    assert error.value.code == 2
+    assert "--history must use a different file" in capsys.readouterr().err
+    assert target.read_text() == '{}\n'
+
+
+def test_history_cannot_append_to_input_report(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main([*paths, "--history", paths[0]])
+    assert error.value.code == 2
+    assert "--history must use a different file" in capsys.readouterr().err
+
+
+def test_history_does_not_join_an_unterminated_line(tmp_path, capsys):
+    target = tmp_path / "history.jsonl"
+    target.write_bytes(b'{"partial":')
+    assert main([*write_reports(tmp_path), "--history", str(target)]) == 2
+    assert "existing history must end with a newline" in capsys.readouterr().err
+    assert target.read_bytes() == b'{"partial":'
