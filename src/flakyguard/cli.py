@@ -1,5 +1,6 @@
 import argparse
 import csv
+from glob import glob
 import json
 from io import StringIO
 import math
@@ -141,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
     parser.add_argument(
         "reports", nargs="+",
-        help="XML reports, Allure *-result.json files or directories (use - once for XML stdin)",
+        help="XML reports, Allure *-result.json files, directories or glob patterns (use - once for XML stdin)",
     )
     parser.add_argument("--min-runs", type=int, default=None, help="minimum runs before a test can be called flaky (default 3, or [tool.flakyguard] min_runs)")
     parser.add_argument(
@@ -286,6 +287,14 @@ def main(argv: list[str] | None = None) -> int:
             if not files:
                 parser.error(f"No XML reports found in {directory} and no Allure *-result.json files")
             reports.extend(str(path) for path in files)
+        elif not os.path.lexists(argument) and any(char in argument for char in "*?["):
+            # Shells such as cmd.exe pass patterns through literally.
+            matches = sorted({path for path in glob(argument, recursive=True)
+                              if Path(path).is_file()})
+            if not matches:
+                print(f"error: No report files match pattern: {argument}", file=sys.stderr)
+                return 2
+            reports.extend(matches)
         else:
             reports.append(argument)
 
