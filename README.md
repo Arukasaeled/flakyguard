@@ -193,7 +193,18 @@ consistently, the saved pytest exit code still fails the job.
 You can mix directories and individual report paths. Each `*.xml` report
 directly inside a directory counts as one run. If Allure results are present,
 FlakyGuard ignores `environment.xml` and `*-attachment.xml`. Subdirectories
-are skipped.
+are skipped when passing a directory directly.
+
+To expand filename patterns inside FlakyGuard (including in Windows shells),
+quote the pattern, for example:
+
+```bash
+flakyguard "reports/**/TEST-*.xml" --fail-on-flaky
+```
+
+Each pattern is expanded recursively to matching files in sorted order, while
+the order of arguments is preserved. A pattern with no matching files is an
+input error. Existing literal paths take precedence over patterns.
 
 ### JSON output
 
