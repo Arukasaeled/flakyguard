@@ -29,18 +29,26 @@ def colorize(text: str, color_code: str, use_color: bool) -> str:
 
 def render_markdown(flaky: list[dict]) -> str:
     """Render flaky tests as a GitHub-flavored Markdown table."""
-    lines = [
-        "| Score | Pass | Fail | Avg duration | Test |",
-        "| ---: | ---: | ---: | ---: | --- |",
-    ]
+    show_retries = any(row.get("retries", 0) > 0 for row in flaky)
+    if show_retries:
+        lines = [
+            "| Score | Pass | Fail | Retries | Avg duration | Test |",
+            "| ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+    else:
+        lines = [
+            "| Score | Pass | Fail | Avg duration | Test |",
+            "| ---: | ---: | ---: | ---: | --- |",
+        ]
     for row in flaky:
         name = str(row["name"]).replace("\\", "\\\\").replace("|", "\\|")
         name = name.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
         if row.get("new"):
             name += " (new)"
+        retry_cell = f"| {row.get('retries', 0)} " if show_retries else ""
         lines.append(
             f"| {row['flake_score']} | {row['passes']} | {row['fails']} "
-            f"| {row['avg_duration']:.2f}s | {name} |"
+            f"{retry_cell}| {row['avg_duration']:.2f}s | {name} |"
         )
     return "\n".join(lines)
 
@@ -103,6 +111,8 @@ def render_ctrf(
     # Input run timestamps are unavailable; match the junit-to-ctrf convention.
     summary.update(tests=len(tests), start=0, stop=0)
     fields = ("name", "runs", "passes", "fails", "skips", "flake_score", "flaky")
+    if any(row.get("retries", 0) > 0 for row in matching):
+        fields = (*fields, "retries")
     return json.dumps({
         "reportFormat": "CTRF",
         "specVersion": "0.3.0",
@@ -382,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.csv:
         writer = csv.writer(stream, lineterminator="\n")
         fields = ("flake_score", "passes", "fails", "skips", "runs")
+        if any(row.get("retries", 0) > 0 for row in flaky):
+            fields = (*fields, "retries")
         if baseline is not None:
             fields = (*fields, "new")
         writer.writerow((*fields, "test"))
@@ -393,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.explain:
             for r in matching:
                 p = r["passes"] / r["runs"] if r["runs"] > 0 else 0.0
-                r["explanation"] = {
+                explanation = {
                     "passes": r["passes"],
                     "fails": r["fails"],
                     "runs": r["runs"],
@@ -407,6 +419,9 @@ def main(argv: list[str] | None = None) -> int:
                         else "Not flagged as flaky"
                     ),
                 }
+                if r.get("retries", 0) > 0:
+                    explanation["retries"] = r["retries"]
+                r["explanation"] = explanation
         print(json.dumps({"flaky": flaky, "all": matching}, indent=2), file=stream)
     elif args.ctrf:
         print(render_ctrf(last_run, matching, len(reports), package_version))
@@ -423,8 +438,10 @@ def main(argv: list[str] | None = None) -> int:
         if not table_rows:
             print(f"No flaky tests found across {len(reports)} report(s).", file=stream)
         else:
+            show_retries = any(row.get("retries", 0) > 0 for row in shown)
             if not args.quiet:
-                header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
+                retry_hdr = f"{'RETRY':<7}" if show_retries else ""
+                header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{retry_hdr}{'AVG':<9}TEST"
                 print(colorize(header, "1", use_color), file=stream)
             if args.sort == "name":
                 shown.sort(key=lambda row: row["name"])
@@ -439,8 +456,9 @@ def main(argv: list[str] | None = None) -> int:
                 duration = f"{r['avg_duration']:.2f}s"
                 score_str = f"{r['flake_score']:<7}"
                 colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
+                retry_col = f"{r.get('retries', 0):<7}" if show_retries else ""
                 marker = " (new)" if r.get("new") else ""
-                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}{marker}", file=stream)
+                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{retry_col}{duration:<9}{r['name']}{marker}", file=stream)
                 if args.explain:
                     print(explain_flaky_test(r, len(reports)), file=stream)
             if not args.quiet:
