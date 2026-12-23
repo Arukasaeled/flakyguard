@@ -18,6 +18,7 @@ class TestResult:
     name: str
     status: str  # passed | failed | skipped
     duration: float = 0.0
+    retried: bool = False
 
 
 def _local(tag: str) -> str:
@@ -92,14 +93,15 @@ def _parse_testng_iter(iterator) -> list[TestResult]:
             name = f"{classname}::{name}"
         outcome = (method.get("status") or "").upper()
         # TestNG reports unsuccessful attempts that will be retried as SKIP.
-        if outcome == "SKIP" and method.get("retried") == "true":
+        retried = (method.get("retried") or "").lower() == "true"
+        if outcome == "SKIP" and retried:
             outcome = "FAIL"
         status = {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}.get(outcome, "skipped")
         try:
             duration = float(method.get("duration-ms", 0) or 0) / 1000.0
         except ValueError:
             duration = 0.0
-        results.append(TestResult(name, status, duration))
+        results.append(TestResult(name, status, duration, retried=retried))
         method.clear()
         if parent is not None:
             parent.remove(method)
@@ -241,6 +243,7 @@ def analyze(results: list[TestResult], min_runs: int = 3) -> list[dict]:
         passes = sum(r.status == "passed" for r in runs)
         fails = sum(r.status == "failed" for r in runs)
         skips = sum(r.status == "skipped" for r in runs)
+        retries = sum(r.retried for r in runs)
         total = passes + fails
         report.append(
             {
@@ -249,6 +252,7 @@ def analyze(results: list[TestResult], min_runs: int = 3) -> list[dict]:
                 "passes": passes,
                 "fails": fails,
                 "skips": skips,
+                "retries": retries,
                 "flake_score": round(flake_score(passes, fails), 4),
                 "flaky": passes > 0 and fails > 0 and total >= min_runs,
                 "avg_duration": round(
@@ -263,14 +267,16 @@ def explain_flaky_test(row: dict, total_reports: int = 0) -> str:
     """Return a plain wording explanation of why a test was flagged flaky and its score calculation inputs."""
     passes = row["passes"]
     fails = row["fails"]
+    retries = row.get("retries", 0)
     runs = row["runs"]
     score = row["flake_score"]
     p = passes / runs if runs > 0 else 0.0
 
     reports_info = f" across {total_reports} report(s)" if total_reports > 0 else ""
+    retries_info = f" | Retries: {retries}" if retries > 0 else ""
     lines = [
         f"  Explanation for {row['name']}:",
-        f"    • Pass count: {passes} | Fail count: {fails} | Total runs seen: {runs}{reports_info}",
+        f"    • Pass count: {passes} | Fail count: {fails}{retries_info} | Total runs seen: {runs}{reports_info}",
         f"    • Score calculation inputs: pass_rate (p) = {passes}/{runs} = {p:.4f}",
         f"    • Flaky score formula: Shannon entropy -(p * log2(p) + (1 - p) * log2(1 - p)) = {score:.4f}",
     ]
