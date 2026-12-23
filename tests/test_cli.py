@@ -899,3 +899,40 @@ def test_history_does_not_join_an_unterminated_line(tmp_path, capsys):
     assert "existing history must end with a newline" in capsys.readouterr().err
     assert target.read_bytes() == b'{"partial":'
 
+
+def test_zip_archives_combine_via_cli_and_directory(tmp_path, capsys):
+    import zipfile
+
+    zip_dir = tmp_path / "zips"
+    zip_dir.mkdir()
+    for i, body in enumerate(RUNS):
+        arc = zip_dir / f"run{i}.zip"
+        with zipfile.ZipFile(arc, "w") as zf:
+            zf.writestr(f"artifacts/run{i}.xml", body)
+            zf.writestr("meta/summary.txt", "ignored")
+
+    assert main([str(zip_dir), "--json", "--fail-on-flaky"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in data["flaky"]] == ["S::coin", "S::mostly"]
+
+    # Single zip archive bundling multiple repeated runs
+    bundle = tmp_path / "all-runs.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        for i, body in enumerate(RUNS):
+            zf.writestr(f"run{i}/junit.xml", body)
+        zf.writestr("report.html", "<html>ignored</html>")
+
+    assert main([str(bundle), "--json"]) == 0
+    bundle_data = json.loads(capsys.readouterr().out)
+    assert [row["name"] for row in bundle_data["flaky"]] == ["S::coin", "S::mostly"]
+
+
+def test_corrupt_zip_archive_exits_2_cleanly(tmp_path, capsys):
+    bad = tmp_path / "broken.zip"
+    bad.write_bytes(b"not a zip archive")
+    assert main([str(bad)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "could not read report" in captured.err
+    assert "Traceback" not in captured.err
+

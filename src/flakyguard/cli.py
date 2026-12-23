@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -152,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
     parser.add_argument(
         "reports", nargs="+",
-        help="XML reports, Allure *-result.json files, directories or glob patterns (use - once for XML stdin)",
+        help="XML reports (.xml, .xml.gz, .zip), Allure *-result.json files, directories or glob patterns (use - once for XML stdin)",
     )
     parser.add_argument("--min-runs", type=int, default=None, help="minimum runs before a test can be called flaky (default 3, or [tool.flakyguard] min_runs)")
     parser.add_argument(
@@ -284,7 +285,11 @@ def main(argv: list[str] | None = None) -> int:
         if directory.is_dir():
             files = sorted(
                 path
-                for path in (*directory.glob("*.xml"), *directory.glob("*.xml.gz"))
+                for path in (
+                    *directory.glob("*.xml"),
+                    *directory.glob("*.xml.gz"),
+                    *directory.glob("*.zip"),
+                )
                 if path.is_file()
             )
             # Allure writes one file per test, so a results directory is one run.
@@ -348,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
             return 2
-        except EOFError as exc:
+        except (EOFError, zipfile.BadZipFile) as exc:
             print(f"error: could not read report {path}: {exc}", file=sys.stderr)
             return 2
         results.extend(last_run)
